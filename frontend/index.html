@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d16">
+  <title>ImageGuard — AWS Serverless Moderation Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main" class="skip-link" data-i18n="skip_to_main">Chuyển đến nội dung chính</a>
+
+  <!-- ==================== GUEST LANDING ==================== -->
+  <div id="guest" class="guest-shell">
+    <header class="guest-topbar">
+      <div class="guest-bar-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/>
+              <path d="M8.5 12.5l2.5 2.5 4.5-5"/>
+            </svg>
+          </span>
+          <span class="brand-name" translate="no">ImageGuard</span>
+          <span class="ver-pill mono" translate="no">v2.0</span>
+        </div>
+        <div class="guest-bar-actions">
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" class="lang-btn active" data-lang="vi">VI</button>
+            <button type="button" class="lang-btn" data-lang="en">EN</button>
+          </div>
+          <button id="previewBtn" type="button" class="secondary hidden" data-i18n="preview_btn">Xem trước Workspace</button>
+          <button id="signupBtn" type="button" class="ghost-outline" data-i18n="signup_btn">Đăng ký</button>
+          <button id="loginBtn" type="button" class="primary" data-i18n="login_btn">Đăng nhập</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="guest-container">
+      <section class="hero">
+        <div class="hero-copy">
+          <div class="led-status-pill">
+            <span class="led-dot" aria-hidden="true"></span>
+            <span data-i18n="hero_pill">Hệ thống kiểm duyệt AI đang hoạt động</span>
+          </div>
+          <h1 data-i18n="hero_title">Kiểm duyệt nội dung và xuất bản ảnh an toàn</h1>
+          <p class="hero-lead" data-i18n="hero_lead">
+            Tải nhiều ảnh lên cùng lúc, hệ thống AI tự động lọc bỏ hình ảnh vi phạm trong vài giây,
+            gắn thẻ phân loại thông minh và chỉ cho phép chia sẻ công khai những bức ảnh đạt chuẩn.
+          </p>
+          <div class="hero-actions">
+            <button id="heroSignupBtn" type="button" class="primary" data-i18n="hero_signup">Đăng ký miễn phí</button>
+            <button id="heroLoginBtn" type="button" class="ghost-outline" data-i18n="login_btn">Đăng nhập</button>
+            <button id="heroPreviewBtn" type="button" class="secondary hidden" data-i18n="preview_btn">Xem trước Workspace</button>
+          </div>
+          <div id="guestMessage" class="status-message" role="status" aria-live="polite"></div>
+        </div>
+
+        <ol class="pipeline-list" aria-label="Quy trình sử dụng">
+          <li class="pipeline-step">
+            <span class="step-num" aria-hidden="true">01</span>
+            <div>
+              <h2 data-i18n="step1_title">Tải ảnh lên nhanh chóng</h2>
+              <p data-i18n="step1_desc">Chọn hoặc kéo thả cùng lúc tới 10 ảnh JPG, PNG và theo dõi tiến độ từng ảnh ngay trên màn hình.</p>
+            </div>
+          </li>
+          <li class="pipeline-step">
+            <span class="step-num" aria-hidden="true">02</span>
+            <div>
+              <h2 data-i18n="step2_title">AI tự động kiểm duyệt &amp; gắn thẻ</h2>
+              <p data-i18n="step2_desc">Tự động chặn ảnh nhạy cảm, bạo lực, vũ khí hoặc chất cấm; đồng thời gắn nhãn mô tả để bạn tìm lại dễ dàng.</p>
+            </div>
+          </li>
+          <li class="pipeline-step">
+            <span class="step-num" aria-hidden="true">03</span>
+            <div>
+              <h2 data-i18n="step3_title">Xuất bản lên bảng tin công khai</h2>
+              <p data-i18n="step3_desc">Chỉ những ảnh đạt chuẩn mới được mở nút xuất bản công khai, và bạn có thể thu hồi bất cứ lúc nào.</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section id="guestFeedSection" class="panel feed-preview" aria-labelledby="guestFeedHeading">
+        <div class="toolbar">
+          <div class="toolbar-title">
+            <h2 id="guestFeedHeading" data-i18n="guest_feed_title">Bảng tin công khai đã kiểm duyệt</h2>
+            <span id="guestFeedCount" class="muted mono"></span>
+          </div>
+          <button id="refreshGuestFeedBtn" type="button" data-i18n="refresh">Làm mới</button>
+        </div>
+        <div id="guestFeedGallery" class="gallery-grid"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== WORKSPACE APP SHELL ==================== -->
+  <div id="app" class="app-shell hidden">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="Điều hướng Workspace">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/>
+              <path d="M8.5 12.5l2.5 2.5 4.5-5"/>
+            </svg>
+          </span>
+          <span class="brand-name" translate="no">ImageGuard</span>
+          <span class="ver-pill mono" translate="no">v2.0</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Danh mục chức năng">
+        <div class="nav-group">
+          <div class="nav-group-label" data-i18n="grp_overview">Tổng quan</div>
+          <button type="button" class="nav-item active" data-nav="overview">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span data-i18n="nav_overview">Tổng quan</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label" data-i18n="grp_moderation">Kiểm duyệt</div>
+          <button type="button" class="nav-item" data-nav="upload">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
+            <span data-i18n="nav_upload">Tải ảnh lên</span>
+            <span id="navQueueBadge" class="nav-badge mono hidden">0</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="pipeline">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.5 8l3.5 8M16.5 8l-3.5 8"/></svg>
+            <span data-i18n="nav_pipeline">Luồng xử lý</span>
+            <span id="navPendingBadge" class="nav-badge warn mono hidden">0</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="vault">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5-8 8"/></svg>
+            <span data-i18n="nav_vault">Kho ảnh của tôi</span>
+            <span id="navVaultBadge" class="nav-badge mono">0</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label" data-i18n="grp_publishing">Cộng đồng &amp; Quy tắc</div>
+          <button type="button" class="nav-item" data-nav="feed">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>
+            <span data-i18n="nav_feed">Bảng tin công khai</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="policy">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg>
+            <span data-i18n="nav_policy">Bộ quy tắc AI</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label" data-i18n="grp_workspace">Không gian làm việc</div>
+          <button type="button" class="nav-item" data-nav="activity">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span data-i18n="nav_activity">Hoạt động</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+            <span data-i18n="nav_settings">Cài đặt</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-card">
+          <div class="status-head">
+            <span class="live-dot" id="liveDot" aria-hidden="true"></span>
+            <strong id="envModeText">Live</strong>
+            <span class="mono muted" translate="no">us-east-1</span>
+          </div>
+          <p class="muted small" translate="no">5 Lambdas · Amazon Rekognition</p>
+        </div>
+
+        <div class="user-card">
+          <span id="userAvatar" class="avatar mono" aria-hidden="true">IG</span>
+          <div class="user-meta">
+            <strong id="userEmail" class="user-name" translate="no">—</strong>
+            <span id="userRoleText" class="muted small" data-i18n="user_role">Thành viên ImageGuard</span>
+          </div>
+          <button id="logoutBtn" type="button" class="ghost icon-btn" aria-label="Đăng xuất">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>
+          </button>
+        </div>
+
+        <div class="lang-switch full" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="vi">VI</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="ws-content">
+      <header class="ws-topbar">
+        <div class="ws-topbar-left">
+          <button id="mobileMenuBtn" type="button" class="ghost icon-btn mobile-only" aria-label="Mở menu điều hướng">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+          </button>
+          <div class="breadcrumb" aria-label="Vị trí hiện tại">
+            <span class="muted" translate="no">Workspace</span>
+            <span class="muted" aria-hidden="true">/</span>
+            <strong id="breadcrumbCurrent">Tổng quan</strong>
+          </div>
+        </div>
+
+        <div class="ws-topbar-right">
+          <div class="global-search-wrap">
+            <label for="globalSearch" class="sr-only">Tìm nhanh nhãn ảnh</label>
+            <input type="search" id="globalSearch" name="q" autocomplete="off" spellcheck="false" placeholder="Tìm nhãn ảnh…">
+            <kbd class="kbd mono" aria-hidden="true">Ctrl K</kbd>
+          </div>
+          <button id="newUploadCtaBtn" type="button" class="primary" data-i18n="cta_new_upload">+ Tải ảnh mới</button>
+        </div>
+      </header>
+
+      <main id="main" class="ws-main">
+        <!-- 1. OVERVIEW -->
+        <section id="view-overview" class="view-panel" data-view="overview" aria-labelledby="overviewHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="overviewHeading" data-i18n="ov_title">Tổng quan kiểm duyệt</h1>
+              <p class="muted" data-i18n="ov_sub">Toàn cảnh kho ảnh cá nhân, tỷ lệ duyệt AI và xu hướng nhãn được gắn tự động.</p>
+            </div>
+            <button id="ovRefreshBtn" type="button" data-i18n="refresh">Làm mới</button>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <span class="kpi-label" data-i18n="kpi_total">Tổng số ảnh</span>
+              <strong id="kpiTotal" class="kpi-val mono">0</strong>
+              <span class="kpi-sub muted" data-i18n="kpi_total_sub">Lưu trữ an toàn trong kho riêng</span>
+            </article>
+            <article class="kpi-card ok">
+              <span class="kpi-label" data-i18n="kpi_rate">Tỷ lệ đạt chuẩn</span>
+              <strong id="kpiRate" class="kpi-val mono">0%</strong>
+              <span id="kpiApprovedSub" class="kpi-sub muted">0 đã duyệt</span>
+            </article>
+            <article class="kpi-card accent">
+              <span class="kpi-label" data-i18n="kpi_pub">Đã xuất bản</span>
+              <strong id="kpiPublished" class="kpi-val mono">0</strong>
+              <span class="kpi-sub muted" data-i18n="kpi_pub_sub">Hiển thị trên Bảng tin</span>
+            </article>
+            <article class="kpi-card bad">
+              <span class="kpi-label" data-i18n="kpi_rej">Ảnh bị chặn</span>
+              <strong id="kpiRejected" class="kpi-val mono">0</strong>
+              <span class="kpi-sub muted" data-i18n="kpi_rej_sub">Tự động khóa quyền xuất bản</span>
+            </article>
+          </div>
+
+          <div class="overview-split">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 data-i18n="ov_top_labels">Nhãn AI phổ biến</h2>
+                <button type="button" class="ghost small-btn" data-jump="vault" data-i18n="view_all">Xem tất cả</button>
+              </div>
+              <div id="topLabelsChart" class="label-bars"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 data-i18n="ov_recent">Xử lý gần đây</h2>
+                <button type="button" class="ghost small-btn" data-jump="activity" data-i18n="view_timeline">Xem dòng thời gian</button>
+              </div>
+              <ul id="overviewRecent" class="recent-list"></ul>
+            </section>
+          </div>
+        </section>
+
+        <!-- 2. UPLOAD (Dedicated Batch Upload) -->
+        <section id="view-upload" class="view-panel hidden" data-view="upload" aria-labelledby="uploadHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="uploadHeading" data-i18n="up_title">Tải ảnh hàng loạt</h1>
+              <p class="muted" data-i18n="up_sub">Hỗ trợ ảnh JPG, PNG tối đa 5&nbsp;MB mỗi ảnh, tối đa 10&nbsp;ảnh mỗi lượt.</p>
+            </div>
+          </div>
+
+          <section class="panel">
+            <label for="fileInput" id="dropzone" class="dropzone">
+              <input type="file" id="fileInput" name="images" accept="image/jpeg,image/png" multiple class="sr-only">
+              <span class="drop-icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 16V4M7 9l5-5 5 5"/>
+                  <path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/>
+                </svg>
+              </span>
+              <span class="drop-copy">
+                <strong data-i18n="drop_title">Kéo thả nhiều ảnh vào đây hoặc chọn tệp từ máy</strong>
+                <span class="muted" data-i18n="drop_sub">Theo dõi tiến độ tải lên và kết quả kiểm duyệt tự động cho từng bức ảnh</span>
+              </span>
+            </label>
+
+            <div id="queueSection" class="queue-section hidden" aria-label="Hàng đợi tải lên">
+              <div class="queue-bar">
+                <div class="queue-summary">
+                  <strong id="queueTitle">Hàng đợi tải lên</strong>
+                  <span id="batchProgressText" class="mono muted"></span>
+                </div>
+                <div class="queue-actions">
+                  <button id="uploadBatchBtn" type="button" class="primary">Tải lên</button>
+                  <button id="retryFailedBtn" type="button" class="hidden" data-i18n="retry_failed">Thử lại tệp lỗi</button>
+                  <button id="clearDoneBtn" type="button" class="ghost" data-i18n="clear_done">Xóa đã xong</button>
+                </div>
+              </div>
+
+              <div class="batch-track" role="progressbar" aria-label="Tiến độ toàn lô" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="batchProgressBar">
+                <div class="batch-fill" id="batchProgressFill"></div>
+              </div>
+
+              <ul id="queueList" class="queue-list"></ul>
+            </div>
+
+            <div id="message" class="status-message" role="status" aria-live="polite"></div>
+          </section>
+        </section>
+
+        <!-- 3. PIPELINE (Dedicated Workflow Visualization + Live Jobs) -->
+        <section id="view-pipeline" class="view-panel hidden" data-view="pipeline" aria-labelledby="pipelineHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="pipelineHeading" data-i18n="pl_title">Luồng xử lý tự động</h1>
+              <p class="muted" data-i18n="pl_sub">Kiến trúc hướng sự kiện từ khi ảnh vào Amazon S3 đến lúc hoàn tất chấm điểm và cảnh báo.</p>
+            </div>
+            <button id="plRefreshBtn" type="button" data-i18n="refresh">Làm mới</button>
+          </div>
+
+          <section class="panel">
+            <h2 class="section-subhead" data-i18n="pl_stages_title">4 chặng xử lý của Amazon Rekognition</h2>
+            <ol class="stages-grid">
+              <li class="stage-card">
+                <div class="stage-top">
+                  <span class="stage-num mono">01</span>
+                  <strong translate="no">Presigned S3 PUT</strong>
+                </div>
+                <p class="muted small" data-i18n="pl_s1">Lambda presign-upload ghi bản ghi PENDING vào DynamoDB và cấp link PUT 5 phút.</p>
+                <span id="stageCount1" class="stage-metric mono">0 chờ</span>
+              </li>
+              <li class="stage-card">
+                <div class="stage-top">
+                  <span class="stage-num mono">02</span>
+                  <strong translate="no">Moderation Check</strong>
+                </div>
+                <p class="muted small" data-i18n="pl_s2">S3 Trigger kích hoạt process-image gọi DetectModerationLabels (ngưỡng ≥ 60%).</p>
+                <span id="stageCount2" class="stage-metric mono">0 chặn</span>
+              </li>
+              <li class="stage-card">
+                <div class="stage-top">
+                  <span class="stage-num mono">03</span>
+                  <strong translate="no">Auto-Labeling</strong>
+                </div>
+                <p class="muted small" data-i18n="pl_s3">Chỉ ảnh hợp lệ mới gọi tiếp DetectLabels để sinh tối đa 10 nhãn (≥ 80%).</p>
+                <span id="stageCount3" class="stage-metric mono">0 đạt</span>
+              </li>
+              <li class="stage-card">
+                <div class="stage-top">
+                  <span class="stage-num mono">04</span>
+                  <strong translate="no">DynamoDB &amp; SNS</strong>
+                </div>
+                <p class="muted small" data-i18n="pl_s4">Cập nhật điều kiện idempotent; gửi email admin nếu REJECTED hoặc đẩy SQS DLQ khi lỗi.</p>
+                <span id="stageCount4" class="stage-metric mono">0 công khai</span>
+              </li>
+            </ol>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 data-i18n="pl_jobs">Trạng thái xử lý gần nhất</h2>
+              <button type="button" class="ghost small-btn" data-jump="vault" data-i18n="open_vault">Mở kho ảnh</button>
+            </div>
+            <div id="pipelineJobs" class="jobs-list"></div>
+          </section>
+        </section>
+
+        <!-- 4. MY VAULT -->
+        <section id="view-vault" class="view-panel hidden" data-view="vault" aria-labelledby="vaultHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="vaultHeading" data-i18n="nav_vault">Kho ảnh của tôi</h1>
+              <div class="telemetry-strip" aria-label="Thống kê kho ảnh">
+                <span class="telemetry-item">Tổng <strong id="statTotal" class="mono">0</strong></span>
+                <span class="telemetry-item ok">Đã duyệt <strong id="statApproved" class="mono">0</strong></span>
+                <span class="telemetry-item pub">Đã xuất bản <strong id="statPublished" class="mono">0</strong></span>
+                <span class="telemetry-item bad">Bị chặn <strong id="statRejected" class="mono">0</strong></span>
+                <span class="telemetry-item wait">Đang kiểm duyệt <strong id="statPending" class="mono">0</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <section class="panel">
+            <div class="toolbar">
+              <div class="toolbar-controls">
+                <div class="search-wrap">
+                  <label for="labelSearch" class="sr-only">Tìm ảnh theo nhãn</label>
+                  <input type="search" id="labelSearch" name="label" autocomplete="off" spellcheck="false" placeholder="Tìm theo nhãn (vd: Laptop, Bottle)…">
+                  <button type="button" id="clearSearchBtn" class="ghost icon-btn hidden" aria-label="Xóa từ khóa tìm kiếm">✕</button>
+                </div>
+
+                <div id="statusPills" class="segmented" role="group" aria-label="Lọc theo trạng thái">
+                  <button type="button" class="seg-btn active" data-status="">Tất cả</button>
+                  <button type="button" class="seg-btn" data-status="APPROVED">Đã duyệt</button>
+                  <button type="button" class="seg-btn" data-status="REJECTED">Bị chặn</button>
+                  <button type="button" class="seg-btn" data-status="PENDING">Đang kiểm duyệt</button>
+                </div>
+              </div>
+              <button id="refreshBtn" type="button" data-i18n="refresh">Làm mới</button>
+            </div>
+
+            <div id="vaultMessage" class="status-message" role="status" aria-live="polite"></div>
+            <div id="gallery" class="gallery-grid"></div>
+          </section>
+        </section>
+
+        <!-- 5. PUBLIC FEED -->
+        <section id="view-feed" class="view-panel hidden" data-view="feed" aria-labelledby="feedHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="feedHeading" data-i18n="nav_feed">Bảng tin công khai</h1>
+              <span id="feedCount" class="muted mono"></span>
+            </div>
+            <button id="refreshFeedBtn" type="button" data-i18n="refresh">Làm mới</button>
+          </div>
+
+          <section class="panel">
+            <div class="toolbar">
+              <div class="search-wrap">
+                <label for="feedSearch" class="sr-only">Tìm ảnh công khai theo nhãn</label>
+                <input type="search" id="feedSearch" name="feedLabel" autocomplete="off" spellcheck="false" placeholder="Tìm ảnh công khai theo nhãn…">
+                <button type="button" id="clearFeedSearchBtn" class="ghost icon-btn hidden" aria-label="Xóa từ khóa bảng tin">✕</button>
+              </div>
+            </div>
+            <div id="feedMessage" class="status-message" role="status" aria-live="polite"></div>
+            <div id="feedGallery" class="gallery-grid"></div>
+          </section>
+        </section>
+
+        <!-- 6. AI POLICY CATALOG -->
+        <section id="view-policy" class="view-panel hidden" data-view="policy" aria-labelledby="policyHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="policyHeading" data-i18n="pol_title">Bộ quy tắc kiểm duyệt AI</h1>
+              <p class="muted" data-i18n="pol_sub">Danh sách các nhóm nội dung bị Amazon Rekognition chặn tự động và ngưỡng gắn nhãn tìm kiếm.</p>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <span class="kpi-label" data-i18n="pol_k1">Danh mục chặn</span>
+              <strong class="kpi-val mono">5</strong>
+              <span class="kpi-sub muted">Level-1 Moderation Categories</span>
+            </article>
+            <article class="kpi-card wait">
+              <span class="kpi-label" data-i18n="pol_k2">Ngưỡng chặn</span>
+              <strong class="kpi-val mono">60%</strong>
+              <span class="kpi-sub muted" translate="no">MIN_MODERATION_CONFIDENCE</span>
+            </article>
+            <article class="kpi-card ok">
+              <span class="kpi-label" data-i18n="pol_k3">Ngưỡng gắn nhãn</span>
+              <strong class="kpi-val mono">80%</strong>
+              <span class="kpi-sub muted" translate="no">MIN_LABEL_CONFIDENCE</span>
+            </article>
+            <article class="kpi-card accent">
+              <span class="kpi-label" data-i18n="pol_k4">Số nhãn tối đa</span>
+              <strong class="kpi-val mono">10</strong>
+              <span class="kpi-sub muted" translate="no">MAX_LABELS / image</span>
+            </article>
+          </div>
+
+          <section class="panel">
+            <div class="toolbar">
+              <div class="search-wrap">
+                <label for="policySearch" class="sr-only">Tìm quy tắc kiểm duyệt</label>
+                <input type="search" id="policySearch" name="policyQuery" autocomplete="off" spellcheck="false" placeholder="Tìm danh mục hoặc ví dụ…">
+              </div>
+              <div id="policyFilterPills" class="segmented" role="group" aria-label="Lọc nhóm quy tắc">
+                <button type="button" class="seg-btn active" data-pfilter="all">Tất cả</button>
+                <button type="button" class="seg-btn" data-pfilter="blocked">Nhóm bị chặn</button>
+                <button type="button" class="seg-btn" data-pfilter="allowed">Nhóm hợp lệ</button>
+              </div>
+            </div>
+            <div id="policyTable" class="policy-list"></div>
+          </section>
+        </section>
+
+        <!-- 7. ACTIVITY TIMELINE -->
+        <section id="view-activity" class="view-panel hidden" data-view="activity" aria-labelledby="activityHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="activityHeading" data-i18n="act_title">Nhật ký hoạt động</h1>
+              <p class="muted" data-i18n="act_sub">Dòng thời gian tổng hợp từ các mốc tải lên, chấm điểm Rekognition và xuất bản.</p>
+            </div>
+            <button id="actRefreshBtn" type="button" data-i18n="refresh">Làm mới</button>
+          </div>
+
+          <section class="panel">
+            <ul id="activityList" class="activity-list"></ul>
+          </section>
+        </section>
+
+        <!-- 8. SETTINGS -->
+        <section id="view-settings" class="view-panel hidden" data-view="settings" aria-labelledby="settingsHeading">
+          <div class="view-header">
+            <div>
+              <h1 id="settingsHeading" data-i18n="set_title">Cài đặt không gian làm việc</h1>
+              <p class="muted" data-i18n="set_sub">Thông tin phiên đăng nhập Cognito, cấu hình kết nối AWS và giới hạn tải tệp.</p>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <section class="panel">
+              <h2 class="section-subhead" data-i18n="set_account">Tài khoản &amp; Kết nối AWS</h2>
+              <dl id="settingsAccountList" class="kv-list"></dl>
+            </section>
+            <section class="panel">
+              <h2 class="section-subhead" data-i18n="set_limits">Giới hạn &amp; Chính sách hệ thống</h2>
+              <dl id="settingsLimitsList" class="kv-list"></dl>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

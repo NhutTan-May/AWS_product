@@ -1,0 +1,828 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ImageGuard - Automated image moderation and labeling on AWS Serverless
+  (S3 + Lambda + Amazon Rekognition + DynamoDB + Cognito + API Gateway + CloudFront + CloudWatch)
+
+Parameters:
+  AdminEmail:
+    Type: String
+    Default: ""
+    Description: Optional email address to receive REJECTED image alerts and CloudWatch Alarm notifications.
+  BlockedCategories:
+    Type: String
+    Default: "Explicit,Violence,Visually Disturbing,Drugs & Tobacco,Hate Symbols"
+  MinModerationConfidence:
+    Type: Number
+    Default: 60
+  MaxLabels:
+    Type: Number
+    Default: 10
+  MinLabelConfidence:
+    Type: Number
+    Default: 80
+
+Conditions:
+  HasAdminEmail: !Not [!Equals [!Ref AdminEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Handler: lambda_function.lambda_handler
+
+Resources:
+  # ============================================================
+  # 1. Storage & Database (S3 + DynamoDB)
+  # ============================================================
+  ImagesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "imageguard-images-${AWS::AccountId}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: delete-uploads-30d
+            Prefix: uploads/
+            Status: Enabled
+            ExpirationInDays: 30
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Sub "https://${CloudFrontDistribution.DomainName}"
+            AllowedMethods:
+              - PUT
+              - GET
+            AllowedHeaders:
+              - content-type
+            MaxAge: 3000
+
+  ImagesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ImagesBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !Sub "arn:aws:s3:::imageguard-images-${AWS::AccountId}"
+              - !Sub "arn:aws:s3:::imageguard-images-${AWS::AccountId}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "imageguard-web-${AWS::AccountId}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  CloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: imageguard-web-oac
+        Description: ImageGuard static web OAC
+        SigningProtocol: sigv4
+        SigningBehavior: always
+        OriginAccessControlOriginType: s3
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: imageguard-web
+        Enabled: true
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_200
+        HttpVersion: http2and3
+        Origins:
+          - Id: s3-web
+            DomainName: !Sub "imageguard-web-${AWS::AccountId}.s3.${AWS::Region}.amazonaws.com"
+            OriginAccessControlId: !GetAtt CloudFrontOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: s3-web
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03
+          Compress: true
+          AllowedMethods:
+            - GET
+            - HEAD
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontOAC
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: "s3:GetObject"
+            Resource: !Sub "arn:aws:s3:::imageguard-web-${AWS::AccountId}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}"
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !Sub "arn:aws:s3:::imageguard-web-${AWS::AccountId}"
+              - !Sub "arn:aws:s3:::imageguard-web-${AWS::AccountId}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  ImagesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: imageguard-images
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: imageId
+          AttributeType: S
+        - AttributeName: feedScope
+          AttributeType: S
+        - AttributeName: publishedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: imageId
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: PublicFeedIndex
+          KeySchema:
+            - AttributeName: feedScope
+              KeyType: HASH
+            - AttributeName: publishedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ============================================================
+  # 2. Messaging & Dead-Letter Queue (SNS + SQS)
+  # ============================================================
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: imageguard-alerts
+
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAdminEmail
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AdminEmail
+
+  ProcessDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: imageguard-process-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # ============================================================
+  # 3. Authentication (Amazon Cognito)
+  # ============================================================
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: imageguard-users
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: imageguard-web
+      GenerateSecret: false
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+      AllowedOAuthFlowsUserPoolClient: true
+      SupportedIdentityProviders:
+        - COGNITO
+      CallbackURLs:
+        - !Sub "https://${CloudFrontDistribution.DomainName}/"
+      LogoutURLs:
+        - !Sub "https://${CloudFrontDistribution.DomainName}/"
+      ExplicitAuthFlows:
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 1
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub "imageguard-${AWS::AccountId}"
+      ManagedLoginVersion: 2
+
+  # ============================================================
+  # 4. API Gateway (HTTP API + JWT Authorizer)
+  # ============================================================
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      CorsConfiguration:
+        AllowOrigins:
+          - !Sub "https://${CloudFrontDistribution.DomainName}"
+        AllowHeaders:
+          - authorization
+          - content-type
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        MaxAge: 300
+      Auth:
+        DefaultAuthorizer: CognitoJwtAuthorizer
+        Authorizers:
+          CognitoJwtAuthorizer:
+            IdentitySource: "$request.header.Authorization"
+            JwtConfiguration:
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"
+              audience:
+                - !Ref UserPoolClient
+
+  # ============================================================
+  # 5. Lambda Functions + Least-Privilege IAM + Log Retention
+  # ============================================================
+  ProcessImageLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/imageguard-process-image
+      RetentionInDays: 14
+
+  PresignUploadLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/imageguard-presign-upload
+      RetentionInDays: 14
+
+  GetImagesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/imageguard-get-images
+      RetentionInDays: 14
+
+  PublishImageLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/imageguard-publish-image
+      RetentionInDays: 14
+
+  GetFeedLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/imageguard-get-feed
+      RetentionInDays: 14
+
+  ProcessImageFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ProcessImageLogGroup
+    Properties:
+      FunctionName: imageguard-process-image
+      CodeUri: backend/process_image/
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ImagesTable
+          BUCKET_NAME: !Sub "imageguard-images-${AWS::AccountId}"
+          TOPIC_ARN: !Ref AlertsTopic
+          BLOCKED_CATEGORIES: !Ref BlockedCategories
+          MIN_MODERATION_CONFIDENCE: !Ref MinModerationConfidence
+          MAX_LABELS: !Ref MaxLabels
+          MIN_LABEL_CONFIDENCE: !Ref MinLabelConfidence
+      EventInvokeConfig:
+        MaximumEventAgeInSeconds: 3600
+        MaximumRetryAttempts: 2
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt ProcessDLQ.Arn
+      Events:
+        S3UploadEvent:
+          Type: S3
+          Properties:
+            Bucket: !Ref ImagesBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: ReadUploadedImages
+              Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "arn:aws:s3:::imageguard-images-${AWS::AccountId}/uploads/*"
+            - Sid: AnalyzeImagesWithRekognition
+              Effect: Allow
+              Action:
+                - rekognition:DetectModerationLabels
+                - rekognition:DetectLabels
+              Resource: "*"
+            - Sid: UpdateImageResults
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt ImagesTable.Arn
+            - Sid: SendModerationAlerts
+              Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref AlertsTopic
+            - Sid: SendFailedEventsToDLQ
+              Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt ProcessDLQ.Arn
+            - Sid: WriteOwnLogsOnly
+              Effect: Allow
+              Action:
+                - logs:CreateLogGroup
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource:
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-process-image"
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-process-image:*"
+
+  PresignUploadFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: PresignUploadLogGroup
+    Properties:
+      FunctionName: imageguard-presign-upload
+      CodeUri: backend/presign_upload/
+      MemorySize: 128
+      Timeout: 10
+      Environment:
+        Variables:
+          BUCKET_NAME: !Sub "imageguard-images-${AWS::AccountId}"
+          TABLE_NAME: !Ref ImagesTable
+          URL_EXPIRES_SECONDS: "300"
+      Events:
+        PostUploadUrl:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /upload-url
+            Method: POST
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: PutUploadsOnly
+              Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub "arn:aws:s3:::imageguard-images-${AWS::AccountId}/uploads/*"
+            - Sid: CreatePendingItem
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt ImagesTable.Arn
+            - Sid: WriteOwnLogsOnly
+              Effect: Allow
+              Action:
+                - logs:CreateLogGroup
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource:
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-presign-upload"
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-presign-upload:*"
+
+  GetImagesFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: GetImagesLogGroup
+    Properties:
+      FunctionName: imageguard-get-images
+      CodeUri: backend/get_images/
+      MemorySize: 128
+      Timeout: 10
+      Environment:
+        Variables:
+          BUCKET_NAME: !Sub "imageguard-images-${AWS::AccountId}"
+          TABLE_NAME: !Ref ImagesTable
+          URL_EXPIRES_SECONDS: "300"
+          MAX_ITEMS: "50"
+      Events:
+        GetImages:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /images
+            Method: GET
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: QueryOwnTable
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt ImagesTable.Arn
+            - Sid: PresignViewApprovedImages
+              Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "arn:aws:s3:::imageguard-images-${AWS::AccountId}/uploads/*"
+            - Sid: WriteOwnLogsOnly
+              Effect: Allow
+              Action:
+                - logs:CreateLogGroup
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource:
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-get-images"
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-get-images:*"
+
+  PublishImageFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: PublishImageLogGroup
+    Properties:
+      FunctionName: imageguard-publish-image
+      CodeUri: backend/publish_image/
+      MemorySize: 128
+      Timeout: 10
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref ImagesTable
+      Events:
+        PublishImage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /images/{imageId}/publish
+            Method: POST
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: UpdatePublishState
+              Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt ImagesTable.Arn
+            - Sid: WriteOwnLogsOnly
+              Effect: Allow
+              Action:
+                - logs:CreateLogGroup
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource:
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-publish-image"
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-publish-image:*"
+
+  GetFeedFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: GetFeedLogGroup
+    Properties:
+      FunctionName: imageguard-get-feed
+      CodeUri: backend/get_feed/
+      MemorySize: 128
+      Timeout: 10
+      Environment:
+        Variables:
+          BUCKET_NAME: !Sub "imageguard-images-${AWS::AccountId}"
+          TABLE_NAME: !Ref ImagesTable
+          INDEX_NAME: PublicFeedIndex
+          URL_EXPIRES_SECONDS: "300"
+          MAX_ITEMS: "50"
+      Events:
+        GetFeed:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /feed
+            Method: GET
+            Auth:
+              Authorizer: NONE
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: QueryPublicFeedIndex
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub "${ImagesTable.Arn}/index/PublicFeedIndex"
+            - Sid: PresignViewPublicImages
+              Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "arn:aws:s3:::imageguard-images-${AWS::AccountId}/uploads/*"
+            - Sid: WriteOwnLogsOnly
+              Effect: Allow
+              Action:
+                - logs:CreateLogGroup
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource:
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-get-feed"
+                - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/imageguard-get-feed:*"
+
+  # ============================================================
+  # 6. CloudWatch Alarms & Dashboard
+  # ============================================================
+  ProcessImageErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-process-image-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Statistic: Sum
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProcessImageFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  PresignUploadErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-presign-upload-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Statistic: Sum
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PresignUploadFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  GetImagesErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-get-images-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Statistic: Sum
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GetImagesFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  PublishImageErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-publish-image-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Statistic: Sum
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PublishImageFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  GetFeedErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-get-feed-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Statistic: Sum
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GetFeedFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  ProcessImageThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-process-image-throttles
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Statistic: Sum
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProcessImageFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  DlqNotEmptyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-dlq-not-empty
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Statistic: Maximum
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ProcessDLQ.QueueName
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  AlertPublishFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-alert-publish-failed
+      Namespace: ImageGuard
+      MetricName: AlertPublishFailed
+      Statistic: Sum
+      Dimensions:
+        - Name: Service
+          Value: process-image
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: imageguard-api-5xx
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Statistic: Sum
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref HttpApi
+        - Name: Stage
+          Value: $default
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  MonitoringDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: imageguard
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {"type":"text","x":0,"y":0,"width":24,"height":2,
+             "properties":{"markdown":"# ImageGuard – kiểm duyệt ảnh tự động\nS3 → Lambda process-image → Rekognition → DynamoDB · SNS khi REJECTED · DLQ khi lỗi"}},
+            {"type":"metric","x":0,"y":2,"width":12,"height":6,
+             "properties":{"title":"Ảnh xử lý (EMF)","region":"${AWS::Region}","view":"timeSeries","stacked":false,"stat":"Sum","period":300,
+               "metrics":[["ImageGuard","ImagesApproved","Service","process-image",{"label":"APPROVED","color":"#0e7a3e"}],
+                          ["ImageGuard","ImagesRejected","Service","process-image",{"label":"REJECTED","color":"#b42318"}],
+                          ["ImageGuard","ImagesProcessed","Service","process-image",{"label":"Tổng","color":"#667085"}]]}},
+            {"type":"metric","x":12,"y":2,"width":12,"height":6,
+             "properties":{"title":"Thời gian xử lý 1 ảnh (ms)","region":"${AWS::Region}","view":"timeSeries","period":300,
+               "metrics":[["ImageGuard","ProcessingLatency","Service","process-image",{"stat":"Average","label":"Trung bình"}],
+                          ["ImageGuard","ProcessingLatency","Service","process-image",{"stat":"Maximum","label":"Lớn nhất"}]]}},
+            {"type":"metric","x":0,"y":8,"width":8,"height":6,
+             "properties":{"title":"Lambda – số lần gọi","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":300,
+               "metrics":[["AWS/Lambda","Invocations","FunctionName","imageguard-process-image"],
+                          ["AWS/Lambda","Invocations","FunctionName","imageguard-presign-upload"],
+                          ["AWS/Lambda","Invocations","FunctionName","imageguard-get-images"],
+                          ["AWS/Lambda","Invocations","FunctionName","imageguard-publish-image"],
+                          ["AWS/Lambda","Invocations","FunctionName","imageguard-get-feed"]]}},
+            {"type":"metric","x":8,"y":8,"width":8,"height":6,
+             "properties":{"title":"Lambda – lỗi & throttle","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":300,
+               "metrics":[["AWS/Lambda","Errors","FunctionName","imageguard-process-image"],
+                          ["AWS/Lambda","Errors","FunctionName","imageguard-presign-upload"],
+                          ["AWS/Lambda","Errors","FunctionName","imageguard-get-images"],
+                          ["AWS/Lambda","Errors","FunctionName","imageguard-publish-image"],
+                          ["AWS/Lambda","Errors","FunctionName","imageguard-get-feed"],
+                          ["AWS/Lambda","Throttles","FunctionName","imageguard-process-image"]]}},
+            {"type":"metric","x":16,"y":8,"width":8,"height":6,
+             "properties":{"title":"Lambda – thời gian chạy (ms)","region":"${AWS::Region}","view":"timeSeries","stat":"Average","period":300,
+               "metrics":[["AWS/Lambda","Duration","FunctionName","imageguard-process-image"],
+                          ["AWS/Lambda","Duration","FunctionName","imageguard-presign-upload"],
+                          ["AWS/Lambda","Duration","FunctionName","imageguard-get-images"],
+                          ["AWS/Lambda","Duration","FunctionName","imageguard-publish-image"],
+                          ["AWS/Lambda","Duration","FunctionName","imageguard-get-feed"]]}},
+            {"type":"metric","x":0,"y":14,"width":8,"height":6,
+             "properties":{"title":"API Gateway – request & lỗi","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":300,
+               "metrics":[["AWS/ApiGateway","Count","ApiId","${HttpApi}","Stage","$default"],
+                          ["AWS/ApiGateway","4xx","ApiId","${HttpApi}","Stage","$default"],
+                          ["AWS/ApiGateway","5xx","ApiId","${HttpApi}","Stage","$default"]]}},
+            {"type":"metric","x":8,"y":14,"width":8,"height":6,
+             "properties":{"title":"API Gateway – độ trễ (ms)","region":"${AWS::Region}","view":"timeSeries","period":300,
+               "metrics":[["AWS/ApiGateway","Latency","ApiId","${HttpApi}","Stage","$default",{"stat":"p90","label":"p90"}],
+                          ["AWS/ApiGateway","Latency","ApiId","${HttpApi}","Stage","$default",{"stat":"Average","label":"Trung bình"}]]}},
+            {"type":"metric","x":16,"y":14,"width":8,"height":6,
+             "properties":{"title":"DLQ – sự kiện lỗi đang chờ","region":"${AWS::Region}","view":"singleValue","stat":"Maximum","period":300,
+               "metrics":[["AWS/SQS","ApproximateNumberOfMessagesVisible","QueueName","imageguard-process-dlq"]]}}
+          ]
+        }
+
+Outputs:
+  WebUrl:
+    Description: CloudFront URL of ImageGuard static web app
+    Value: !Sub "https://${CloudFrontDistribution.DomainName}/"
+  ApiUrl:
+    Description: HTTP API Gateway base URL
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  CognitoDomain:
+    Description: Cognito Managed Login domain URL
+    Value: !Sub "https://imageguard-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito SPA App Client ID
+    Value: !Ref UserPoolClient
+  ImagesBucketName:
+    Description: Private S3 bucket for user images
+    Value: !Ref ImagesBucket
+  WebBucketName:
+    Description: Private S3 bucket for static frontend
+    Value: !Ref WebBucket
+  CloudFrontDistributionId:
+    Description: CloudFront Distribution ID
+    Value: !Ref CloudFrontDistribution
+  DashboardUrl:
+    Description: CloudWatch Dashboard URL
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/imageguard"
